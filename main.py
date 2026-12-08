@@ -1,129 +1,92 @@
+"""Coleta de landmarks das mãos para o dataset de LIBRAS.
+
+Teclas:
+    G   começa a gravar
+    S   para e salva a gravação no banco
+    ESC sai (se estiver gravando, salva antes de sair)
+"""
+
 import cv2
-import mediapipe as mp
-import numpy as np
 
-from database.db import criar_tabelas, inserir_sinal, inserir_landmark
+from camera.hand_tracking import DetectorMaos, desenhar_maos, iniciar_camera
+from database.db import criar_tabelas, salvar_gravacao
 
-# Configuração do MediaPipe para detectar mãos
-mp_hands = mp.solutions.hands
-mp_draw = mp.solutions.drawing_utils
 
-hands = mp_hands.Hands(
-    static_image_mode=False,
-    max_num_hands=2,
-    min_detection_confidence=0.5,
-    min_tracking_confidence=0.5
-)
+def salvar(nome_sinal, linhas):
+    sinal_id = salvar_gravacao(nome_sinal, linhas, observacao="coleta manual")
+    if sinal_id is None:
+        print("Nenhuma mão detectada durante a gravação: nada foi salvo.")
+    else:
+        print(f"Gravação salva: {nome_sinal} | ID: {sinal_id} | {len(linhas)} pontos")
 
-# Abre a câmera do computador
-camera = cv2.VideoCapture(0)
 
-# Cria as tabelas do banco, caso ainda não existam
-criar_tabelas()
+def main():
+    criar_tabelas()
 
-nome_sinal = input("Digite o nome do sinal que vai gravar: ").strip()
+    nome_sinal = input("Digite o nome do sinal que vai gravar: ").strip()
 
-gravando = False
-sinal_id = None
-numero_frame = 0
+    print("Pressione G para começar a gravar")
+    print("Pressione S para parar e salvar")
+    print("Pressione ESC para sair")
 
-# Lista simples para guardar os dados antes de transformar em NumPy
-dados_landmarks = []
+    camera = iniciar_camera()
+    gravando = False
+    numero_frame = 0
+    # Linhas da gravação atual: (frame_num, hand_id, landmark_id, x, y, z).
+    # Ficam em memória e vão para o banco de uma vez, ao parar.
+    linhas = []
 
-print("Pressione G para começar a gravar")
-print("Pressione S para parar de gravar")
-print("Pressione ESC para sair")
+    try:
+        with DetectorMaos() as detector:
+            while True:
+                deu_certo, frame = camera.read()
+                if not deu_certo:
+                    print("Não foi possível acessar a câmera")
+                    break
 
-while True:
-    deu_certo, frame = camera.read()
+                maos, _timestamp_ms = detector.detectar(frame)
+                desenhar_maos(frame, maos)
 
-    if not deu_certo:
-        print("Não foi possível acessar a câmera")
-        break
+                if gravando:
+                    # hand_id continua sendo a ordem em que o MediaPipe devolveu
+                    # as mãos, como na versão anterior (esquema compatível).
+                    # A lateralidade (esquerda/direita) entra no banco na Etapa 2.
+                    for id_mao, mao in enumerate(maos):
+                        for id_ponto, (x, y, z) in enumerate(mao.landmarks):
+                            linhas.append((numero_frame, id_mao, id_ponto, x, y, z))
 
-    # O OpenCV usa BGR, mas o MediaPipe usa RGB
-    frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                status = "GRAVANDO" if gravando else "PARADO"
+                cv2.putText(frame, status, (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+                cv2.imshow("LIBRAS - Coleta", frame)
 
-    # Processa o frame para encontrar a mão
-    resultado = hands.process(frame_rgb)
+                tecla = cv2.waitKey(1) & 0xFF
 
-    if resultado.multi_hand_landmarks:
-        for id_mao, pontos_mao in enumerate(resultado.multi_hand_landmarks):
+                if tecla == 27:  # ESC
+                    if gravando:
+                        salvar(nome_sinal, linhas)
+                    break
 
-            # Desenha os pontos e ligações da mão na tela
-            mp_draw.draw_landmarks(
-                frame,
-                pontos_mao,
-                mp_hands.HAND_CONNECTIONS
-            )
+                elif tecla == ord("g"):
+                    if gravando:
+                        print("Já está gravando. Pressione S para salvar antes.")
+                    else:
+                        gravando = True
+                        numero_frame = 0
+                        linhas = []
+                        print(f"Gravando o sinal: {nome_sinal}")
 
-            # Se estiver gravando, salva os pontos da mão
-            if gravando and sinal_id is not None:
-                for id_ponto, ponto in enumerate(pontos_mao.landmark):
+                elif tecla == ord("s") and gravando:
+                    gravando = False
+                    salvar(nome_sinal, linhas)
+                    linhas = []
 
-                    # Guarda os dados em uma lista
-                    dados_landmarks.append([
-                        sinal_id,
-                        numero_frame,
-                        id_mao,
-                        id_ponto,
-                        ponto.x,
-                        ponto.y,
-                        ponto.z
-                    ])
+                if gravando:
+                    numero_frame += 1
+    finally:
+        # Sempre libera a câmera, mesmo se der erro ou Ctrl+C
+        camera.release()
+        cv2.destroyAllWindows()
 
-                    # Salva os mesmos dados no banco
-                    inserir_landmark(
-                        sinal_id=sinal_id,
-                        frame_num=numero_frame,
-                        hand_id=id_mao,
-                        landmark_id=id_ponto,
-                        x=ponto.x,
-                        y=ponto.y,
-                        z=ponto.z
-                    )
 
-    status = "GRAVANDO" if gravando else "PARADO"
-
-    cv2.putText(
-        frame,
-        status,
-        (20, 40),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        1,
-        (0, 255, 0),
-        2
-    )
-
-    cv2.imshow("LIBRAS - Coleta", frame)
-
-    tecla = cv2.waitKey(1) & 0xFF
-
-    if tecla == 27:  # ESC
-        break
-
-    elif tecla == ord('g'):
-        gravando = True
-        numero_frame = 0
-        sinal_id = inserir_sinal(nome_sinal, "coleta manual")
-
-        print(f"Gravando o sinal: {nome_sinal} | ID: {sinal_id}")
-
-    elif tecla == ord('s'):
-        gravando = False
-        sinal_id = None
-
-        print("Gravação finalizada")
-
-    if gravando:
-        numero_frame += 1
-
-# Transforma a lista de dados em um array NumPy
-array_landmarks = np.array(dados_landmarks)
-
-print("Array criado com NumPy:")
-print(array_landmarks)
-print(type(array_landmarks))
-
-camera.release()
-cv2.destroyAllWindows()
+if __name__ == "__main__":
+    main()
