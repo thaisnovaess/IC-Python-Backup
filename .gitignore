@@ -1,5 +1,20 @@
+# Ambientes virtuais
 venv/
+.venv/
+
+# Python
 __pycache__/
 *.pyc
+.pytest_cache/
+
+# Dados da coleta: nunca vão para o GitHub (repositório público)
 *.sqlite
 *.db
+dados/
+
+# Modelo do MediaPipe: baixado por scripts/baixar_modelo.py
+*.task
+*.parcial
+
+# Foto usada no teste do detector (pode conter imagem pessoal)
+tests/fixtures/
